@@ -21,63 +21,294 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Keep signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
       - name: Create Android project and add app code
         run: |
           flutter create --platforms=android --org com.mohammil --project-name mohammil_app build_app
           rm -rf build_app/lib build_app/test
           cp -r app/lib build_app/lib
           cp app/pubspec.yaml build_app/pubspec.yaml
+
           M=build_app/android/app/src/main/AndroidManifest.xml
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"|' "$M"
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application android:usesCleartextTraffic="true"|' "$M"
           sed -i 's|android:label="mohammil_app"|android:label="Mohammil"|' "$M"
           sed -i 's|</activity>|<intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>\n        </activity>|' "$M"
+          sed -i 's|</application>|<service android:name=".DownloadService" android:foregroundServiceType="dataSync" android:exported="false"/>\n    </application>|' "$M"
+
+          G=build_app/android/app/build.gradle.kts
+          [ -f "$G" ] || G=build_app/android/app/build.gradle
+          sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' "$G"
+          sed -i '0,/^android {/s//android {\n    packaging { jniLibs { useLegacyPackaging = true } }/' "$G"
+          cat >> "$G" <<'EOF_GRADLE'
+
+          dependencies {
+              implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+              implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+          }
+          EOF_GRADLE
+
           find build_app/android/app/src -name 'MainActivity.*' -delete
           D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
           mkdir -p "$D"
-          cat > "$D/MainActivity.kt" <<'EOF'
+
+          cat > "$D/DownloadService.kt" <<'EOF_SERVICE'
           package com.mohammil.mohammil_app
 
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
           import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.os.Build
+          import android.os.IBinder
+
+          class DownloadService : Service() {
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  val builder = if (Build.VERSION.SDK_INT >= 26) {
+                      nm.createNotificationChannel(
+                          NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW)
+                      )
+                      Notification.Builder(this, "dl")
+                  } else {
+                      Notification.Builder(this)
+                  }
+                  val n = builder
+                      .setContentTitle("Mohammil")
+                      .setContentText("Downloading...")
+                      .setSmallIcon(android.R.drawable.stat_sys_download)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                  } else {
+                      startForeground(1, n)
+                  }
+                  return START_NOT_STICKY
+              }
+          }
+          EOF_SERVICE
+
+          cat > "$D/MainActivity.kt" <<'EOF_MAIN'
+          package com.mohammil.mohammil_app
+
+          import android.Manifest
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Environment
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.MediaStore
+          import android.webkit.MimeTypeMap
+          import com.yausername.ffmpeg.FFmpeg
+          import com.yausername.youtubedl_android.YoutubeDL
+          import com.yausername.youtubedl_android.YoutubeDLRequest
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodCall
           import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+          import java.util.concurrent.ConcurrentHashMap
+          import java.util.concurrent.ExecutorService
+          import java.util.concurrent.Executors
+          import java.util.concurrent.atomic.AtomicInteger
 
           class MainActivity : FlutterActivity() {
               private var channel: MethodChannel? = null
-              private var initial: String? = null
+              private var initialShare: String? = null
+              private val ui = Handler(Looper.getMainLooper())
+              private val pool: ExecutorService = Executors.newFixedThreadPool(4)
+              private val cancelled = ConcurrentHashMap.newKeySet<String>()
+              private val running = AtomicInteger(0)
+              @Volatile private var ready = false
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
-                  initial = extract(intent)
-                  val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mohammil/share")
+                  initialShare = extractShare(intent)
+                  val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mohammil/native")
                   channel = ch
                   ch.setMethodCallHandler { call, result ->
-                      if (call.method == "getInitial") {
-                          result.success(initial)
-                          initial = null
-                      } else {
-                          result.notImplemented()
+                      when (call.method) {
+                          "getInitial" -> {
+                              result.success(initialShare)
+                              initialShare = null
+                          }
+                          "analyze" -> analyze(call.argument<String>("url") ?: "", result)
+                          "download" -> download(call, result)
+                          "cancel" -> {
+                              val id = call.argument<String>("id") ?: ""
+                              cancelled.add(id)
+                              try {
+                                  YoutubeDL.getInstance().destroyProcessById(id)
+                              } catch (_: Throwable) {
+                              }
+                              result.success(true)
+                          }
+                          "open" -> {
+                              openFile(call.argument<String>("uri") ?: "", call.argument<String>("mime") ?: "*/*")
+                              result.success(true)
+                          }
+                          else -> result.notImplemented()
                       }
+                  }
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                   }
               }
 
               override fun onNewIntent(intent: Intent) {
                   super.onNewIntent(intent)
                   setIntent(intent)
-                  extract(intent)?.let { channel?.invokeMethod("onShare", it) }
+                  extractShare(intent)?.let { channel?.invokeMethod("onShare", it) }
               }
 
-              private fun extract(i: Intent?): String? {
+              private fun extractShare(i: Intent?): String? {
                   if (i?.action == Intent.ACTION_SEND && i.type?.startsWith("text/") == true) {
                       return i.getStringExtra(Intent.EXTRA_TEXT)
                   }
                   return null
               }
+
+              @Synchronized
+              private fun ensureReady() {
+                  if (ready) return
+                  YoutubeDL.getInstance().init(applicationContext)
+                  FFmpeg.getInstance().init(applicationContext)
+                  ready = true
+              }
+
+              private fun emit(method: String, args: Map<String, Any?>) {
+                  ui.post { channel?.invokeMethod(method, args) }
+              }
+
+              private fun analyze(url: String, result: MethodChannel.Result) {
+                  pool.execute {
+                      try {
+                          ensureReady()
+                          val req = YoutubeDLRequest(url)
+                          req.addOption("--dump-single-json")
+                          req.addOption("--no-playlist")
+                          req.addOption("--no-warnings")
+                          val out = YoutubeDL.getInstance().execute(req).out
+                          ui.post { result.success(out) }
+                      } catch (t: Throwable) {
+                          ui.post { result.error("analyze", t.message ?: t.toString(), null) }
+                      }
+                  }
+              }
+
+              private fun download(call: MethodCall, result: MethodChannel.Result) {
+                  val id = call.argument<String>("id")
+                  val url = call.argument<String>("url")
+                  if (id == null || url == null) {
+                      result.error("arg", "missing id or url", null)
+                      return
+                  }
+                  val args = call.argument<List<List<String>>>("args") ?: emptyList()
+                  result.success(true)
+                  cancelled.remove(id)
+                  if (running.getAndIncrement() == 0) startSvc()
+                  pool.execute {
+                      try {
+                          ensureReady()
+                          val dir = File(filesDir, "dl/$id")
+                          dir.mkdirs()
+                          val req = YoutubeDLRequest(url)
+                          for (a in args) {
+                              if (a.size == 1) req.addOption(a[0]) else if (a.size >= 2) req.addOption(a[0], a[1])
+                          }
+                          req.addOption("-o", dir.absolutePath + "/%(title).80s [%(id)s].%(ext)s")
+                          YoutubeDL.getInstance().execute(req, id) { progress, eta, _ ->
+                              emit("progress", mapOf("id" to id, "progress" to progress.toDouble(), "eta" to eta))
+                          }
+                          val file = dir.listFiles()
+                              ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                              ?.maxByOrNull { it.length() }
+                              ?: throw IllegalStateException("No output file was produced")
+                          val size = file.length()
+                          val name = file.name
+                          val published = publish(file)
+                          dir.deleteRecursively()
+                          emit("done", mapOf("id" to id, "uri" to published.first, "mime" to published.second,
+                              "name" to name, "size" to size))
+                      } catch (t: Throwable) {
+                          if (cancelled.contains(id)) {
+                              File(filesDir, "dl/$id").deleteRecursively()
+                              emit("cancelled", mapOf("id" to id))
+                          } else {
+                              emit("failed", mapOf("id" to id, "error" to (t.message ?: t.toString())))
+                          }
+                      } finally {
+                          cancelled.remove(id)
+                          if (running.decrementAndGet() == 0) stopSvc()
+                      }
+                  }
+              }
+
+              private fun publish(file: File): Pair<String, String> {
+                  val ext = file.extension.lowercase()
+                  val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+                      "mkv" -> "video/x-matroska"
+                      "m4a" -> "audio/mp4"
+                      "opus" -> "audio/ogg"
+                      else -> "application/octet-stream"
+                  }
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val values = ContentValues().apply {
+                          put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                          put(MediaStore.Downloads.MIME_TYPE, mime)
+                          put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mohammil")
+                          put(MediaStore.Downloads.IS_PENDING, 1)
+                      }
+                      val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                          ?: throw IllegalStateException("Could not create file in Downloads")
+                      contentResolver.openOutputStream(uri)!!.use { out ->
+                          file.inputStream().use { it.copyTo(out) }
+                      }
+                      values.clear()
+                      values.put(MediaStore.Downloads.IS_PENDING, 0)
+                      contentResolver.update(uri, values, null, null)
+                      return Pair(uri.toString(), mime)
+                  }
+                  val dest = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Mohammil")
+                  dest.mkdirs()
+                  val target = File(dest, file.name)
+                  file.copyTo(target, overwrite = true)
+                  return Pair(Uri.fromFile(target).toString(), mime)
+              }
+
+              private fun openFile(uri: String, mime: String) {
+                  val i = Intent(Intent.ACTION_VIEW)
+                      .setDataAndType(Uri.parse(uri), mime)
+                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      startActivity(i)
+                  } catch (_: Throwable) {
+                  }
+              }
+
+              private fun startSvc() {
+                  val i = Intent(this, DownloadService::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+              }
+
+              private fun stopSvc() {
+                  ui.post { stopService(Intent(this, DownloadService::class.java)) }
+              }
           }
-          EOF
+          EOF_MAIN
       - run: flutter pub get
         working-directory: build_app
-      - run: flutter build apk --release
+      - run: flutter build apk --release --no-shrink --target-platform android-arm64
         working-directory: build_app
       - name: Publish APK to Releases
         env:

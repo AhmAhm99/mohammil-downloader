@@ -1,0 +1,43 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["app/**", ".github/workflows/android.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Create Android project and add app code
+        run: |
+          flutter create --platforms=android --org com.mohammil --project-name mohammil_app build_app
+          rm -rf build_app/lib build_app/test
+          cp -r app/lib build_app/lib
+          cp app/pubspec.yaml build_app/pubspec.yaml
+          M=build_app/android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"|' "$M"
+          sed -i 's|android:label="mohammil_app"|android:label="Mohammil"|' "$M"
+      - run: flutter pub get
+        working-directory: build_app
+      - run: flutter build apk --release
+        working-directory: build_app
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build_app/build/app/outputs/flutter-apk/app-release.apk mohammil.apk
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest mohammil.apk --title "Mohammil APK" --notes "أحدث نسخة من تطبيق أندرويد" --target "${{ github.sha }}"

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -34,7 +38,7 @@ jobs:
           cp app/pubspec.yaml build_app/pubspec.yaml
           M=build_app/android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application android:usesCleartextTraffic="true"|' "$M"
-          sed -i 's|android:label="mohammil_app"|android:label="Mohammil"|' "$M"
+          sed -i 's|android:label="mohammil_app"|android:label="محمّل"|' "$M"
           sed -i 's|</activity>|<intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>\n        </activity>|' "$M"
           sed -i 's|</application>|<service android:name=".DownloadService" android:foregroundServiceType="dataSync" android:exported="false"/>\n    </application>|' "$M"
           G=build_app/android/app/build.gradle.kts
@@ -44,13 +48,15 @@ jobs:
           sed -i 's/signingConfig = signingConfigs.getByName("debug")/signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = false\n            isShrinkResources = false/' "$G"
           sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false/' "$G"
           printf '\ndependencies {\n    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")\n    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")\n}\n' >> "$G"
-          echo "---- release block ----"
-          grep -n -B2 -A6 "release" "$G" || true
           find build_app/android/app/src -name 'MainActivity.*' -delete
           D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
           mkdir -p "$D"
           cp app/android_src/MainActivity.kt "$D/MainActivity.kt"
           cp app/android_src/DownloadService.kt "$D/DownloadService.kt"
+      - name: Make app icon
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip install --break-system-packages pillow
+          python3 app/tools/make_icon.py build_app
       - name: Get packages
         run: flutter pub get
         working-directory: build_app

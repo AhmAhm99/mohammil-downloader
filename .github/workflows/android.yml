@@ -183,6 +183,7 @@ jobs:
                   if (ready) return
                   YoutubeDL.getInstance().init(applicationContext)
                   FFmpeg.getInstance().init(applicationContext)
+                  try { YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY) } catch (_: Throwable) {}
                   ready = true
               }
 
@@ -201,7 +202,7 @@ jobs:
                           val out = YoutubeDL.getInstance().execute(req).out
                           ui.post { result.success(out) }
                       } catch (t: Throwable) {
-                          ui.post { result.error("analyze", t.message ?: t.toString(), null) }
+                          ui.post { result.error("analyze", t.javaClass.simpleName + ": " + (t.message ?: ""), null) }
                       }
                   }
               }

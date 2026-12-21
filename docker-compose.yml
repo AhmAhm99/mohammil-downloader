@@ -1,0 +1,13 @@
+services:
+  downloader:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      MAX_CONCURRENT: "2"
+      FRAGMENT_THREADS: "4"
+      FILE_TTL_HOURS: "24"
+      # API_KEY: "ضع-مفتاحاً-طويلاً-هنا"   # فعّله عند نشر الخدمة على الإنترنت
+    restart: unless-stopped

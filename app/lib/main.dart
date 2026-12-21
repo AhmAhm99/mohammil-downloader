@@ -38,6 +38,38 @@ const _audioOptions = [
   ('a_m4a', 'M4A (AAC) — أفضل جودة', 256),
 ];
 
+final List<Map<String, dynamic>> _playlistOptions = [
+  {'id': 'v1080', 'label': '1080p — Full HD'},
+  {'id': 'v720', 'label': '720p — HD'},
+  {'id': 'v480', 'label': '480p'},
+  {'id': 'v360', 'label': '360p'},
+  {'id': 'a_mp3_320', 'label': 'MP3 — 320kbps'},
+  {'id': 'a_m4a', 'label': 'M4A (AAC)'},
+];
+
+bool isPlaylistUrl(String url) {
+  final u = Uri.tryParse(url);
+  if (u == null) return false;
+  final p = u.path.toLowerCase();
+  return p.startsWith('/playlist') || p.contains('/sets/') || p.contains('/album/');
+}
+
+List<Map<String, dynamic>> _playlistEntries(Map<String, dynamic> raw) {
+  final yt = '${raw['extractor_key'] ?? raw['extractor'] ?? ''}'.toLowerCase().contains('youtube');
+  final out = <Map<String, dynamic>>[];
+  for (final e in (raw['entries'] as List?) ?? const []) {
+    if (e is! Map) continue;
+    var link = (e['url'] ?? e['webpage_url'])?.toString();
+    if (link == null || !link.startsWith('http')) {
+      final id = e['id']?.toString();
+      if (id == null || !yt) continue;
+      link = 'https://www.youtube.com/watch?v=$id';
+    }
+    out.add({'url': link, 'title': (e['title'] ?? 'بدون عنوان').toString()});
+  }
+  return out;
+}
+
 int? _size(Map<String, dynamic> f, num? duration) {
   final s = (f['filesize'] ?? f['filesize_approx']) as num?;
   if (s != null && s > 0) return s.toInt();
@@ -379,24 +411,41 @@ class _HomePageState extends State<HomePage> {
       _info = null;
     });
     try {
-      final out = await _ch.invokeMethod<String>('analyze', {'url': url});
+      final out = await _ch.invokeMethod<String>(
+          'analyze', {'url': url, 'playlist': isPlaylistUrl(url)});
       final lines = (out ?? '').split('\n').where((l) => l.trimLeft().startsWith('{'));
       if (lines.isEmpty) throw Exception('تعذر قراءة بيانات الرابط');
       final raw = Map<String, dynamic>.from(jsonDecode(lines.last) as Map);
+
+      Map<String, dynamic> info;
+      var opts = <Map<String, dynamic>>[];
       if (raw['_type'] == 'playlist') {
-        throw Exception('روابط القوائم غير مدعومة، استخدم رابط فيديو واحد');
+        final entries = _playlistEntries(raw);
+        if (entries.isEmpty) throw Exception('القائمة فارغة أو غير متاحة');
+        info = {
+          'url': url,
+          'title': raw['title'] ?? 'قائمة تشغيل',
+          'thumbnail': null,
+          'duration': null,
+          'playlist': true,
+          'entries': entries,
+          'options': _playlistOptions,
+        };
+      } else {
+        opts = buildOptions(raw);
+        info = {
+          'url': url,
+          'title': raw['title'] ?? 'بدون عنوان',
+          'thumbnail': raw['thumbnail'],
+          'duration': raw['duration'],
+          'playlist': false,
+          'options': opts,
+        };
       }
-      final info = <String, dynamic>{
-        'url': url,
-        'title': raw['title'] ?? 'بدون عنوان',
-        'thumbnail': raw['thumbnail'],
-        'duration': raw['duration'],
-        'options': buildOptions(raw),
-      };
       if (!mounted) return;
       setState(() => _info = info);
-      if (auto && _auto != 'ask') {
-        final id = _pick(buildOptions(raw), _auto);
+      if (auto && _auto != 'ask' && info['playlist'] != true) {
+        final id = _pick(opts, _auto);
         if (id != null) {
           await _start(id);
           if (mounted) {
@@ -433,6 +482,38 @@ class _HomePageState extends State<HomePage> {
     await _run(job);
   }
 
+  Future<void> _startPlaylist(String optionId) async {
+    final info = _info;
+    if (info == null) return;
+    final entries = (info['entries'] as List).cast<Map<String, dynamic>>();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final created = <Map<String, dynamic>>[];
+    for (var i = 0; i < entries.length; i++) {
+      created.add({
+        'id': '${stamp + i}',
+        'url': entries[i]['url'],
+        'title': entries[i]['title'],
+        'thumbnail': null,
+        'option': optionId,
+        'status': 'queued',
+        'progress': 0.0,
+      });
+    }
+    setState(() {
+      _jobs.insertAll(0, created);
+      _info = null;
+      _urlCtl.clear();
+    });
+    await _saveJobs();
+    for (final j in created) {
+      await _run(j);
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('أُضيف ${created.length} عنصر إلى التحميلات ✅')));
+    }
+  }
+
   Future<void> _run(Map<String, dynamic> j) async {
     final id = j['id'] as String;
     _update(id, {'status': 'queued', 'error': null, 'progress': 0.0});
@@ -450,6 +531,8 @@ class _HomePageState extends State<HomePage> {
   Widget _infoCard(Map<String, dynamic> info) {
     final opts = (info['options'] as List).cast<Map<String, dynamic>>();
     final thumb = info['thumbnail'] as String?;
+    final isPl = info['playlist'] == true;
+    final count = isPl ? (info['entries'] as List).length : 0;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -468,7 +551,10 @@ class _HomePageState extends State<HomePage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(info['title'] as String? ?? '',
                     maxLines: 3, overflow: TextOverflow.ellipsis),
-                Text(fmtTime(info['duration'] as num?),
+                Text(
+                    isPl
+                        ? 'قائمة تشغيل: $count عنصر. سيتم تحميلها كلها بالجودة المختارة'
+                        : fmtTime(info['duration'] as num?),
                     style: const TextStyle(color: Colors.grey)),
               ]),
             ),
@@ -477,11 +563,13 @@ class _HomePageState extends State<HomePage> {
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final o in opts)
               OutlinedButton(
-                onPressed: () => _start(o['id'] as String),
+                onPressed: () =>
+                    isPl ? _startPlaylist(o['id'] as String) : _start(o['id'] as String),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text(o['label'] as String),
-                  Text('≈ ${fmtBytes(o['size'] as num?)}',
-                      style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  if (!isPl)
+                    Text('≈ ${fmtBytes(o['size'] as num?)}',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey)),
                 ]),
               ),
           ]),

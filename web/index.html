@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f172a">
+<link rel="manifest" href="manifest.json">
+<title>محمّل الوسائط</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#e2e8f0; --mut:#94a3b8; --acc:#38bdf8; --ok:#4ade80; --err:#f87171; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; line-height:1.5; }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.4rem; margin:8px 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
+  .row { display:flex; gap:8px; }
+  input[type=url] { flex:1; min-width:0; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--txt); font-size:1rem; direction:ltr; text-align:left; }
+  button { padding:10px 14px; border:0; border-radius:10px; background:var(--acc); color:#04263a; font-weight:700; font-size:.95rem; cursor:pointer; }
+  button.sec { background:transparent; color:var(--txt); border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  .preview { display:flex; gap:12px; margin-bottom:12px; }
+  .preview img { width:120px; height:68px; object-fit:cover; border-radius:8px; background:var(--bg); }
+  .preview b { display:block; word-break:break-word; }
+  .mut { color:var(--mut); font-size:.85rem; }
+  .opts { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .opt { text-align:right; background:var(--bg); color:var(--txt); border:1px solid var(--line); font-weight:500; }
+  .opt small { display:block; color:var(--mut); font-weight:400; }
+  .job { display:flex; flex-direction:column; gap:6px; }
+  .job .top { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
+  .job .name { word-break:break-word; font-weight:600; }
+  .bar { height:8px; border-radius:6px; background:var(--bg); overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--acc); transition:width .4s; }
+  .st-completed .bar i { background:var(--ok); } .st-failed .bar i { background:var(--err); }
+  .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  .acts a, .acts button { padding:6px 12px; font-size:.85rem; }
+  a.btn { background:var(--ok); color:#052e16; border-radius:10px; text-decoration:none; font-weight:700; }
+  .err { color:var(--err); font-size:.85rem; }
+  #msg { color:var(--err); min-height:1.2em; margin-top:8px; font-size:.9rem; }
+  footer { color:var(--mut); font-size:.75rem; text-align:center; margin:20px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>⬇️ محمّل الوسائط</h1>
+
+  <section class="card">
+    <div class="row">
+      <input id="url" type="url" placeholder="الصق الرابط هنا" autocomplete="off">
+      <button id="paste" class="sec" title="لصق من الحافظة">لصق</button>
+      <button id="go">تحليل</button>
+    </div>
+    <div id="msg"></div>
+  </section>
+
+  <section id="preview" class="card" hidden>
+    <div class="preview">
+      <img id="thumb" alt="">
+      <div><b id="title"></b><span class="mut" id="meta"></span></div>
+    </div>
+    <div class="opts" id="opts"></div>
+  </section>
+
+  <h2 style="font-size:1.1rem">التحميلات</h2>
+  <div id="jobs"></div>
+  <footer>حمّل فقط المحتوى الذي تملكه أو لديك إذن بتحميله، والتزم بشروط استخدام المنصات.</footer>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let KEY = localStorage.getItem('apiKey') || '';
+let current = null;
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (KEY) headers['X-API-Key'] = KEY;
+  const r = await fetch('/api' + path, { ...opts, headers });
+  if (r.status === 401) {
+    const k = prompt('أدخل مفتاح API');
+    if (k) { KEY = k; localStorage.setItem('apiKey', k); return api(path, opts); }
+    throw new Error('غير مصرّح');
+  }
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'بيانات غير صالحة');
+  return data;
+}
+
+const fmtBytes = n => {
+  if (!n) return '—';
+  const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+};
+const fmtTime = s => {
+  if (s == null) return '';
+  const m = Math.floor(s / 60), h = Math.floor(m / 60);
+  const p = x => String(x).padStart(2, '0');
+  return h ? `${h}:${p(m % 60)}:${p(Math.floor(s % 60))}` : `${m}:${p(Math.floor(s % 60))}`;
+};
+const STATUS = { queued:'قيد الانتظار', downloading:'جاري التحميل', processing:'جاري المعالجة',
+  completed:'مكتمل', failed:'فشل', cancelled:'أُلغي', expired:'انتهت الصلاحية' };
+
+function showMsg(t) { $('#msg').textContent = t || ''; }
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  kids.forEach(k => e.append(k));
+  return e;
+}
+
+$('#paste').onclick = async () => {
+  try { $('#url').value = (await navigator.clipboard.readText()).trim(); $('#go').click(); }
+  catch { showMsg('تعذّر الوصول للحافظة، الصق الرابط يدوياً'); }
+};
+$('#url').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
+
+$('#go').onclick = async () => {
+  const url = $('#url').value.trim();
+  if (!url) return;
+  showMsg(''); $('#preview').hidden = true; $('#go').disabled = true; $('#go').textContent = '...';
+  try {
+    current = await api('/analyze', { method: 'POST', body: JSON.stringify({ url }) });
+    $('#title').textContent = current.title;
+    $('#meta').textContent = [current.uploader, fmtTime(current.duration)].filter(Boolean).join(' • ');
+    $('#thumb').src = current.thumbnail || '';
+    const box = $('#opts'); box.replaceChildren();
+    current.options.forEach(o => {
+      const b = el('button', { className: 'opt' }, o.label, el('small', {}, `${o.container} • ≈ ${fmtBytes(o.estimated_size)}`));
+      b.onclick = () => start(o.id);
+      box.append(b);
+    });
+    $('#preview').hidden = false;
+  } catch (e) { showMsg(e.message); }
+  $('#go').disabled = false; $('#go').textContent = 'تحليل';
+};
+
+async function start(optionId) {
+  try {
+    await api('/downloads', { method: 'POST', body: JSON.stringify({
+      url: current.url, option_id: optionId, title: current.title, thumbnail: current.thumbnail }) });
+    $('#preview').hidden = true; $('#url').value = '';
+    refresh();
+  } catch (e) { showMsg(e.message); }
+}
+
+async function act(id, action) {
+  try {
+    if (action === 'delete') await api('/downloads/' + id, { method: 'DELETE' });
+    else await api(`/downloads/${id}/${action}`, { method: 'POST' });
+  } catch (e) { showMsg(e.message); }
+  refresh();
+}
+
+function render(jobs) {
+  const box = $('#jobs'); box.replaceChildren();
+  if (!jobs.length) box.append(el('p', { className: 'mut' }, 'لا توجد تحميلات بعد.'));
+  jobs.forEach(j => {
+    const active = ['queued', 'downloading', 'processing'].includes(j.status);
+    const info = [STATUS[j.status] || j.status];
+    if (j.status === 'downloading') {
+      info.push(Math.round(j.progress) + '%');
+      if (j.speed) info.push(fmtBytes(j.speed) + '/ث');
+      if (j.eta) info.push('متبقي ' + fmtTime(j.eta));
+    }
+    if (j.status === 'completed') info.push(fmtBytes(j.filesize));
+    const acts = el('div', { className: 'acts' });
+    if (j.file_url) acts.append(el('a', { className: 'btn', href: j.file_url + (KEY ? '?key=' + encodeURIComponent(KEY) : ''), download: '' }, 'حفظ الملف'));
+    if (active) acts.append(el('button', { className: 'sec', onclick: () => act(j.id, 'cancel') }, 'إلغاء'));
+    if (['failed', 'cancelled', 'expired'].includes(j.status)) acts.append(el('button', { onclick: () => act(j.id, 'retry') }, 'إعادة المحاولة'));
+    if (!active) acts.append(el('button', { className: 'sec', onclick: () => act(j.id, 'delete') }, 'حذف'));
+    const card = el('div', { className: `card job st-${j.status}` },
+      el('div', { className: 'top' }, el('span', { className: 'name' }, j.title || j.url), el('span', { className: 'mut' }, j.option_id)),
+      el('div', { className: 'bar' }, el('i', { style: `width:${j.progress || 0}%` })),
+      el('div', { className: 'mut' }, info.join(' • ')));
+    if (j.error && j.status !== 'completed') card.append(el('div', { className: 'err' }, j.error));
+    card.append(acts);
+    box.append(card);
+  });
+}
+
+let timer;
+async function refresh() {
+  clearTimeout(timer);
+  let delay = 4000;
+  try {
+    const jobs = await api('/downloads');
+    render(jobs);
+    if (jobs.some(j => ['queued', 'downloading', 'processing'].includes(j.status))) delay = 1000;
+  } catch (e) { showMsg(e.message); }
+  timer = setTimeout(refresh, delay);
+}
+refresh();
+</script>
+</body>
+</html>

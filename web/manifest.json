@@ -1,0 +1,10 @@
+{
+  "name": "محمّل الوسائط",
+  "short_name": "محمّل",
+  "start_url": "/",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a"
+}

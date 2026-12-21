@@ -131,6 +131,24 @@ jobs:
               private val running = AtomicInteger(0)
               @Volatile private var ready = false
 
+              private fun describe(t: Throwable): String {
+                  val sb = StringBuilder()
+                  var c: Throwable? = t
+                  var n = 0
+                  while (c != null && n < 4) {
+                      sb.append(c.javaClass.simpleName).append(": ").append(c.message ?: "")
+                      val st = c.stackTrace.firstOrNull()
+                      if (st != null) {
+                          sb.append(" @").append(st.className.substringAfterLast('.')).append(".")
+                              .append(st.methodName).append(":").append(st.lineNumber)
+                      }
+                      sb.append(" || ")
+                      c = c.cause
+                      n++
+                  }
+                  return sb.toString()
+              }
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
                   initialShare = extractShare(intent)
@@ -202,7 +220,8 @@ jobs:
                           val out = YoutubeDL.getInstance().execute(req).out
                           ui.post { result.success(out) }
                       } catch (t: Throwable) {
-                          ui.post { result.error("analyze", t.javaClass.simpleName + ": " + (t.message ?: ""), null) }
+                          val d = describe(t)
+                          ui.post { result.error("analyze", d, null) }
                       }
                   }
               }
@@ -246,7 +265,7 @@ jobs:
                               File(filesDir, "dl/$id").deleteRecursively()
                               emit("cancelled", mapOf("id" to id))
                           } else {
-                              emit("failed", mapOf("id" to id, "error" to (t.message ?: t.toString())))
+                              emit("failed", mapOf("id" to id, "error" to describe(t)))
                           }
                       } finally {
                           cancelled.remove(id)
@@ -283,38 +302,4 @@ jobs:
                   val dest = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Mohammil")
                   dest.mkdirs()
                   val target = File(dest, file.name)
-                  file.copyTo(target, overwrite = true)
-                  return Pair(Uri.fromFile(target).toString(), mime)
-              }
-
-              private fun openFile(uri: String, mime: String) {
-                  val i = Intent(Intent.ACTION_VIEW)
-                      .setDataAndType(Uri.parse(uri), mime)
-                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                  try {
-                      startActivity(i)
-                  } catch (_: Throwable) {
-                  }
-              }
-
-              private fun startSvc() {
-                  val i = Intent(this, DownloadService::class.java)
-                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-              }
-
-              private fun stopSvc() {
-                  ui.post { stopService(Intent(this, DownloadService::class.java)) }
-              }
-          }
-          EOF_MAIN
-      - run: flutter pub get
-        working-directory: build_app
-      - run: flutter build apk --release --no-shrink --target-platform android-arm64
-        working-directory: build_app
-      - name: Publish APK to Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp build_app/build/app/outputs/flutter-apk/app-release.apk mohammil.apk
-          gh release delete apk-latest --yes --cleanup-tag || true
-          gh release create apk-latest mohammil.apk --title "Mohammil APK" --notes "أحدث نسخة من تطبيق أندرويد" --target "${{ github.sha }}"
+                  file.copyTo(target, overwrite = tru

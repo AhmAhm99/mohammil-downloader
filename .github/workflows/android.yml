@@ -30,6 +30,51 @@ jobs:
           M=build_app/android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"|' "$M"
           sed -i 's|android:label="mohammil_app"|android:label="Mohammil"|' "$M"
+          sed -i 's|</activity>|<intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>\n        </activity>|' "$M"
+          find build_app/android/app/src -name 'MainActivity.*' -delete
+          D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
+          mkdir -p "$D"
+          cat > "$D/MainActivity.kt" <<'EOF'
+          package com.mohammil.mohammil_app
+
+          import android.content.Intent
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private var channel: MethodChannel? = null
+              private var initial: String? = null
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  initial = extract(intent)
+                  val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mohammil/share")
+                  channel = ch
+                  ch.setMethodCallHandler { call, result ->
+                      if (call.method == "getInitial") {
+                          result.success(initial)
+                          initial = null
+                      } else {
+                          result.notImplemented()
+                      }
+                  }
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  extract(intent)?.let { channel?.invokeMethod("onShare", it) }
+              }
+
+              private fun extract(i: Intent?): String? {
+                  if (i?.action == Intent.ACTION_SEND && i.type?.startsWith("text/") == true) {
+                      return i.getStringExtra(Intent.EXTRA_TEXT)
+                  }
+                  return null
+              }
+          }
+          EOF
       - run: flutter pub get
         working-directory: build_app
       - run: flutter build apk --release

@@ -3,9 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
+
+const _ch = MethodChannel('mohammil/native');
 
 void main() => runApp(const App());
 
@@ -27,68 +27,139 @@ class App extends StatelessWidget {
       );
 }
 
-/// عميل واجهة REST الخاصة بالخادم.
-class Api {
-  Api(this.base, this.key);
-  final String base;
-  final String key;
+// ---------- الجودات والصيغ ----------
 
-  Uri _u(String path, [Map<String, String>? query]) {
-    final root = base.replaceAll(RegExp(r'/+$'), '');
-    return Uri.parse('$root$path').replace(queryParameters: query);
+const _videoTargets = [2160, 1440, 1080, 720, 480, 360];
+const _videoNames = {2160: '4K', 1440: '2K', 1080: 'Full HD', 720: 'HD'};
+const _audioOptions = [
+  ('a_mp3_320', 'MP3 — 320kbps', 320),
+  ('a_mp3_256', 'MP3 — 256kbps', 256),
+  ('a_mp3_128', 'MP3 — 128kbps', 128),
+  ('a_m4a', 'M4A (AAC) — أفضل جودة', 256),
+];
+
+int? _size(Map<String, dynamic> f, num? duration) {
+  final s = (f['filesize'] ?? f['filesize_approx']) as num?;
+  if (s != null && s > 0) return s.toInt();
+  final tbr = f['tbr'] as num?;
+  if (tbr != null && duration != null) return (tbr * 1000 / 8 * duration).toInt();
+  return null;
+}
+
+List<Map<String, dynamic>> buildOptions(Map<String, dynamic> info) {
+  final duration = info['duration'] as num?;
+  final formats = ((info['formats'] as List?) ?? [])
+      .map((e) => Map<String, dynamic>.from(e as Map))
+      .toList();
+  bool has(dynamic c) => c != null && c != 'none';
+  final videos = formats.where((f) => has(f['vcodec']) && f['height'] is num).toList();
+  final audios = formats.where((f) => has(f['acodec']) && !has(f['vcodec'])).toList();
+
+  var bestAudio = 0;
+  for (final f in audios) {
+    final s = _size(f, duration);
+    if (s != null && s > bestAudio) bestAudio = s;
   }
 
-  Map<String, String> get _h => {
-        'Content-Type': 'application/json',
-        if (key.isNotEmpty) 'X-API-Key': key,
-      };
-
-  Future<dynamic> _send(Future<http.Response> request) async {
-    final r = await request.timeout(const Duration(seconds: 90));
-    dynamic data;
-    if (r.bodyBytes.isNotEmpty) {
-      try {
-        data = jsonDecode(utf8.decode(r.bodyBytes));
-      } catch (_) {}
+  final options = <Map<String, dynamic>>[];
+  if (videos.isNotEmpty) {
+    final heights = videos.map((f) => (f['height'] as num).toInt()).toSet().toList()..sort();
+    final top = heights.last;
+    final wanted = <int>{..._videoTargets.where((t) => t <= top), top}.toList()
+      ..sort((a, b) => b.compareTo(a));
+    for (final h in wanted) {
+      final below = heights.where((x) => x <= h);
+      if (below.isEmpty) continue;
+      final actual = below.reduce((a, b) => a > b ? a : b);
+      int? est;
+      for (final f in videos) {
+        if ((f['height'] as num).toInt() == actual) {
+          final s = _size(f, duration);
+          if (s != null && (est == null || s > est)) est = s;
+        }
+      }
+      final name = _videoNames[h];
+      options.add({
+        'id': 'v$h',
+        'label': '${h}p${name != null ? ' — $name' : ''}',
+        'container': 'MP4',
+        'size': est == null ? null : est + bestAudio,
+      });
     }
-    if (r.statusCode >= 400) {
-      final d = data is Map ? data['detail'] : null;
-      throw Exception(d is String ? d : 'خطأ ${r.statusCode}');
-    }
-    return data;
   }
-
-  Future<Map<String, dynamic>> analyze(String url) async {
-    final d = await _send(
-        http.post(_u('/api/analyze'), headers: _h, body: jsonEncode({'url': url})));
-    return Map<String, dynamic>.from(d as Map);
+  for (final (oid, label, kbps) in _audioOptions) {
+    options.add({
+      'id': oid,
+      'label': label,
+      'container': label.split(' ').first,
+      'size': duration == null ? null : (duration * kbps * 1000 / 8).toInt(),
+    });
   }
+  return options;
+}
 
-  Future<void> start(String url, String optionId, String? title, String? thumb) =>
-      _send(http.post(_u('/api/downloads'),
-          headers: _h,
-          body: jsonEncode({
-            'url': url,
-            'option_id': optionId,
-            'title': title,
-            'thumbnail': thumb,
-          })));
-
-  Future<List<Map<String, dynamic>>> jobs() async {
-    final d = await _send(http.get(_u('/api/downloads'), headers: _h));
-    return (d as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+/// وسائط yt-dlp الخاصة بالخيار المختار.
+List<List<String>> ydlArgs(String id) {
+  final common = <List<String>>[
+    ['--no-playlist'],
+    ['--windows-filenames'],
+    ['--concurrent-fragments', '4'],
+    ['--retries', '10'],
+    ['--fragment-retries', '10'],
+    ['--socket-timeout', '20'],
+  ];
+  final v = RegExp(r'^v(\d{3,4})$').firstMatch(id);
+  if (v != null) {
+    final h = int.parse(v.group(1)!);
+    final sel =
+        'bv[height<=$h][vcodec^=avc1]+ba[ext=m4a]/bv[height<=$h]+ba/b[height<=$h]/b';
+    return [
+      ...common,
+      ['-f', sel],
+      ['--merge-output-format', 'mp4/mkv'],
+    ];
   }
+  final m = RegExp(r'^a_mp3_(128|256|320)$').firstMatch(id);
+  if (m != null) {
+    return [
+      ...common,
+      ['-f', 'bestaudio/best'],
+      ['-x'],
+      ['--audio-format', 'mp3'],
+      ['--audio-quality', '${m.group(1)}K'],
+    ];
+  }
+  if (id == 'a_m4a') {
+    return [
+      ...common,
+      ['-f', 'bestaudio[ext=m4a]/bestaudio/best'],
+      ['-x'],
+      ['--audio-format', 'm4a'],
+    ];
+  }
+  throw ArgumentError('خيار غير صالح');
+}
 
-  Future<void> cancel(String id) =>
-      _send(http.post(_u('/api/downloads/$id/cancel'), headers: _h));
-
-  Future<void> retry(String id) =>
-      _send(http.post(_u('/api/downloads/$id/retry'), headers: _h));
-
-  Future<void> remove(String id) =>
-      _send(http.delete(_u('/api/downloads/$id'), headers: _h));
-
-  Uri fileUrl(String path) => _u(path, key.isNotEmpty ? {'key': key} : null);
+String friendly(String raw) {
+  final clean = raw.replaceAll(RegExp(r'\x1b\[[0-9;]*m'), '').trim();
+  final low = clean.toLowerCase();
+  bool any(List<String> k) => k.any((s) => low.contains(s));
+  if (any(['unsupported url'])) return 'الرابط غير مدعوم';
+  if (any(['no space left'])) return 'مساحة التخزين ممتلئة';
+  if (any(['drm'])) return 'المحتوى محمي (DRM) ولا يمكن تحميله';
+  if (any(['requested format', 'format is not available'])) {
+    return 'الجودة المطلوبة غير متوفرة لهذا المصدر';
+  }
+  if (any(['private video', 'sign in', 'log in', 'login required', 'members-only'])) {
+    return 'المحتوى خاص أو يتطلب تسجيل الدخول';
+  }
+  if (any(['unavailable', 'has been removed', 'not available', 'does not exist'])) {
+    return 'المحتوى غير متاح أو تم حذفه';
+  }
+  if (any(['timed out', 'timeout', 'connection', 'network', 'reset by peer'])) {
+    return 'انقطع الاتصال بالشبكة';
+  }
+  return clean.length > 220 ? clean.substring(clean.length - 220) : clean;
 }
 
 String fmtBytes(num? n) {
@@ -115,11 +186,9 @@ String fmtTime(num? s) {
 const statusLabels = {
   'queued': 'قيد الانتظار',
   'downloading': 'جاري التحميل',
-  'processing': 'جاري المعالجة',
   'completed': 'مكتمل',
   'failed': 'فشل',
   'cancelled': 'أُلغي',
-  'expired': 'انتهت الصلاحية',
 };
 
 const autoChoices = {
@@ -138,17 +207,12 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const _shareChannel = MethodChannel('mohammil/share');
-
   final _urlCtl = TextEditingController();
-  Api? _api;
   String _auto = 'v1080';
   List<Map<String, dynamic>> _jobs = [];
   Map<String, dynamic>? _info;
   String? _error;
-  bool _offline = false;
   bool _busy = false;
-  Timer? _timer;
 
   @override
   void initState() {
@@ -158,50 +222,97 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
-    _timer?.cancel();
     _urlCtl.dispose();
     super.dispose();
   }
 
   Future<void> _init() async {
     final p = await SharedPreferences.getInstance();
-    final base = p.getString('base') ?? '';
-    final key = p.getString('key') ?? '';
     _auto = p.getString('auto') ?? 'v1080';
-    if (base.isNotEmpty) {
-      _api = Api(base, key);
+    final raw = p.getString('jobs');
+    if (raw != null) {
+      try {
+        final list = (jsonDecode(raw) as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        for (final j in list) {
+          if (j['status'] == 'queued' || j['status'] == 'downloading') {
+            j['status'] = 'failed';
+            j['error'] = 'توقف التحميل، اضغط إعادة المحاولة';
+          }
+        }
+        _jobs = list;
+      } catch (_) {}
     }
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
-    _refresh();
+    if (mounted) setState(() {});
 
-    _shareChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onShare') {
-        _onShared(call.arguments as String?);
-      }
-    });
+    _ch.setMethodCallHandler(_onNative);
     String? initial;
     try {
-      initial = await _shareChannel.invokeMethod<String>('getInitial');
+      initial = await _ch.invokeMethod<String>('getInitial');
     } catch (_) {}
-    if (_api == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _settings());
-    }
     if (initial != null) _onShared(initial);
   }
 
-  String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
+  String _msg(Object e) {
+    final raw = e is PlatformException ? (e.message ?? '') : e.toString();
+    return friendly(raw.replaceFirst('Exception: ', ''));
+  }
 
-  /// يُستدعى عند مشاركة رابط من تطبيق آخر.
+  Future<void> _saveJobs() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('jobs', jsonEncode(_jobs));
+  }
+
+  void _update(String id, Map<String, dynamic> fields) {
+    final i = _jobs.indexWhere((j) => j['id'] == id);
+    if (i < 0 || !mounted) return;
+    setState(() => _jobs[i] = {..._jobs[i], ...fields});
+    final s = _jobs[i]['status'];
+    if (s != 'downloading') _saveJobs();
+  }
+
+  Future<dynamic> _onNative(MethodCall call) async {
+    final a = call.arguments;
+    if (call.method == 'onShare') {
+      _onShared(a as String?);
+      return null;
+    }
+    if (a is! Map) return null;
+    final m = Map<String, dynamic>.from(a);
+    final id = m['id'] as String;
+    if (call.method == 'progress') {
+      final i = _jobs.indexWhere((j) => j['id'] == id);
+      if (i < 0) return null;
+      final old = (_jobs[i]['progress'] as num?)?.toDouble() ?? 0;
+      final p = ((m['progress'] as num?)?.toDouble() ?? 0).clamp(0.0, 99.0);
+      _update(id, {
+        'status': 'downloading',
+        'progress': p > old ? p : old,
+        'eta': m['eta'],
+      });
+    } else if (call.method == 'done') {
+      _update(id, {
+        'status': 'completed',
+        'progress': 100.0,
+        'uri': m['uri'],
+        'mime': m['mime'],
+        'size': m['size'],
+        'error': null,
+      });
+    } else if (call.method == 'failed') {
+      _update(id, {'status': 'failed', 'error': friendly('${m['error']}')});
+    } else if (call.method == 'cancelled') {
+      _update(id, {'status': 'cancelled'});
+    }
+    return null;
+  }
+
   void _onShared(String? text) {
-    if (text == null) return;
+    if (text == null || !mounted) return;
     final match = RegExp(r'https?://[^\s]+').firstMatch(text);
     if (match == null) return;
-    if (!mounted) return;
     _urlCtl.text = match.group(0)!;
-    if (_api == null) {
-      _settings();
-      return;
-    }
     _analyze(auto: true);
   }
 
@@ -220,88 +331,34 @@ class _HomePageState extends State<HomePage> {
     return ids.isEmpty ? null : ids.first;
   }
 
-  Future<void> _refresh() async {
-    final api = _api;
-    if (api == null) return;
-    try {
-      final jobs = await api.jobs();
-      if (!mounted) return;
-      setState(() {
-        _jobs = jobs;
-        _offline = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _offline = true);
-    }
-  }
-
   Future<void> _settings() async {
     final p = await SharedPreferences.getInstance();
-    final baseCtl = TextEditingController(text: p.getString('base') ?? '');
-    final keyCtl = TextEditingController(text: p.getString('key') ?? '');
     var auto = _auto;
     if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
-      barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         title: const Text('الإعدادات'),
         content: StatefulBuilder(
-          builder: (ctx, setLocal) => SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextField(
-                controller: baseCtl,
-                keyboardType: TextInputType.url,
-                textDirection: TextDirection.ltr,
-                decoration: const InputDecoration(
-                  labelText: 'عنوان الخادم',
-                  hintText: 'https://xxxx-8000.app.github.dev',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: keyCtl,
-                textDirection: TextDirection.ltr,
-                decoration: const InputDecoration(labelText: 'مفتاح API (اختياري)'),
-              ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                value: auto,
-                decoration:
-                    const InputDecoration(labelText: 'عند المشاركة من تطبيق آخر'),
-                items: [
-                  for (final e in autoChoices.entries)
-                    DropdownMenuItem(value: e.key, child: Text(e.value)),
-                ],
-                onChanged: (v) => setLocal(() => auto = v ?? 'ask'),
-              ),
-            ]),
+          builder: (ctx, setLocal) => DropdownButtonFormField<String>(
+            value: auto,
+            decoration: const InputDecoration(labelText: 'عند المشاركة من تطبيق آخر'),
+            items: [
+              for (final e in autoChoices.entries)
+                DropdownMenuItem(value: e.key, child: Text(e.value)),
+            ],
+            onChanged: (v) => setLocal(() => auto = v ?? 'ask'),
           ),
         ),
         actions: [
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ')),
         ],
       ),
     );
     if (ok != true) return;
-    var base = baseCtl.text.trim();
-    if (base.isNotEmpty && !base.startsWith('http')) base = 'http://$base';
-    final key = keyCtl.text.trim();
-    await p.setString('base', base);
-    await p.setString('key', key);
     await p.setString('auto', auto);
-    if (!mounted) return;
-    final hadUrl = _urlCtl.text.trim().isNotEmpty;
-    setState(() {
-      _auto = auto;
-      _api = base.isEmpty ? null : Api(base, key);
-      _jobs = [];
-      _offline = false;
-    });
-    _refresh();
-    if (hadUrl && _api != null) _analyze(auto: true);
+    if (mounted) setState(() => _auto = auto);
   }
 
   Future<void> _paste() async {
@@ -314,29 +371,37 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _analyze({bool auto = false}) async {
-    final api = _api;
     final url = _urlCtl.text.trim();
-    if (api == null || url.isEmpty) return;
+    if (url.isEmpty) return;
     setState(() {
       _busy = true;
       _error = null;
       _info = null;
     });
     try {
-      final info = await api.analyze(url);
+      final out = await _ch.invokeMethod<String>('analyze', {'url': url});
+      final lines = (out ?? '').split('\n').where((l) => l.trimLeft().startsWith('{'));
+      if (lines.isEmpty) throw Exception('تعذر قراءة بيانات الرابط');
+      final raw = Map<String, dynamic>.from(jsonDecode(lines.last) as Map);
+      if (raw['_type'] == 'playlist') {
+        throw Exception('روابط القوائم غير مدعومة، استخدم رابط فيديو واحد');
+      }
+      final info = <String, dynamic>{
+        'url': url,
+        'title': raw['title'] ?? 'بدون عنوان',
+        'thumbnail': raw['thumbnail'],
+        'duration': raw['duration'],
+        'options': buildOptions(raw),
+      };
       if (!mounted) return;
       setState(() => _info = info);
       if (auto && _auto != 'ask') {
-        final opts = (info['options'] as List)
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
-        final id = _pick(opts, _auto);
+        final id = _pick(buildOptions(raw), _auto);
         if (id != null) {
           await _start(id);
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('بدأ التحميل ✅')),
-            );
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('بدأ التحميل ✅')));
           }
         }
       }
@@ -349,44 +414,41 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _start(String optionId) async {
-    final api = _api;
     final info = _info;
-    if (api == null || info == null) return;
+    if (info == null) return;
+    final job = <String, dynamic>{
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'url': info['url'],
+      'title': info['title'],
+      'thumbnail': info['thumbnail'],
+      'option': optionId,
+      'status': 'queued',
+      'progress': 0.0,
+    };
+    setState(() {
+      _jobs.insert(0, job);
+      _info = null;
+      _urlCtl.clear();
+    });
+    await _run(job);
+  }
+
+  Future<void> _run(Map<String, dynamic> j) async {
+    final id = j['id'] as String;
+    _update(id, {'status': 'queued', 'error': null, 'progress': 0.0});
     try {
-      await api.start(info['url'] as String, optionId, info['title'] as String?,
-          info['thumbnail'] as String?);
-      if (!mounted) return;
-      setState(() {
-        _info = null;
-        _urlCtl.clear();
+      await _ch.invokeMethod('download', {
+        'id': id,
+        'url': j['url'],
+        'args': ydlArgs(j['option'] as String),
       });
-      _refresh();
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = _msg(e));
+      _update(id, {'status': 'failed', 'error': _msg(e)});
     }
-  }
-
-  Future<void> _act(Future<void> Function() action) async {
-    try {
-      await action();
-    } catch (e) {
-      if (mounted) setState(() => _error = _msg(e));
-    }
-    _refresh();
-  }
-
-  Future<void> _save(Map<String, dynamic> job) async {
-    final api = _api;
-    final path = job['file_url'] as String?;
-    if (api == null || path == null) return;
-    await launchUrl(api.fileUrl(path), mode: LaunchMode.externalApplication);
   }
 
   Widget _infoCard(Map<String, dynamic> info) {
-    final opts = (info['options'] as List)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
+    final opts = (info['options'] as List).cast<Map<String, dynamic>>();
     final thumb = info['thumbnail'] as String?;
     return Card(
       child: Padding(
@@ -418,7 +480,7 @@ class _HomePageState extends State<HomePage> {
                 onPressed: () => _start(o['id'] as String),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text(o['label'] as String),
-                  Text('≈ ${fmtBytes(o['estimated_size'] as num?)}',
+                  Text('≈ ${fmtBytes(o['size'] as num?)}',
                       style: const TextStyle(fontSize: 11, color: Colors.grey)),
                 ]),
               ),
@@ -429,20 +491,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _jobCard(Map<String, dynamic> j) {
-    final api = _api!;
     final id = j['id'] as String;
     final status = j['status'] as String;
-    final active = const ['queued', 'downloading', 'processing'].contains(status);
+    final active = status == 'queued' || status == 'downloading';
     final progress = (j['progress'] as num?)?.toDouble() ?? 0;
     final parts = <String>[statusLabels[status] ?? status];
     if (status == 'downloading') {
       parts.add('${progress.round()}%');
-      final speed = j['speed'] as num?;
-      if (speed != null && speed > 0) parts.add('${fmtBytes(speed)}/ث');
       final eta = j['eta'] as num?;
       if (eta != null && eta > 0) parts.add('متبقي ${fmtTime(eta)}');
     }
-    if (status == 'completed') parts.add(fmtBytes(j['filesize'] as num?));
+    if (status == 'completed') parts.add(fmtBytes(j['size'] as num?));
     final error = j['error'] as String?;
 
     return Card(
@@ -452,27 +511,36 @@ class _HomePageState extends State<HomePage> {
           Text((j['title'] as String?) ?? (j['url'] as String),
               maxLines: 2, overflow: TextOverflow.ellipsis),
           const SizedBox(height: 8),
-          LinearProgressIndicator(value: progress / 100),
+          LinearProgressIndicator(value: status == 'queued' ? null : progress / 100),
           const SizedBox(height: 6),
           Text(parts.join(' • '), style: const TextStyle(color: Colors.grey)),
           if (error != null && status != 'completed')
             Text(error, style: const TextStyle(color: Colors.redAccent)),
+          if (status == 'completed')
+            const Text('المحفوظ في: التنزيلات / Mohammil',
+                style: TextStyle(fontSize: 11, color: Colors.grey)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, children: [
-            if (j['file_url'] != null)
-              FilledButton(onPressed: () => _save(j), child: const Text('حفظ الملف')),
+            if (status == 'completed')
+              FilledButton(
+                onPressed: () => _ch.invokeMethod('open', {'uri': j['uri'], 'mime': j['mime']}),
+                child: const Text('فتح'),
+              ),
             if (active)
               OutlinedButton(
-                  onPressed: () => _act(() => api.cancel(id)),
-                  child: const Text('إلغاء')),
-            if (const ['failed', 'cancelled', 'expired'].contains(status))
-              FilledButton(
-                  onPressed: () => _act(() => api.retry(id)),
-                  child: const Text('إعادة المحاولة')),
+                onPressed: () => _ch.invokeMethod('cancel', {'id': id}),
+                child: const Text('إلغاء'),
+              ),
+            if (status == 'failed' || status == 'cancelled')
+              FilledButton(onPressed: () => _run(j), child: const Text('إعادة المحاولة')),
             if (!active)
               OutlinedButton(
-                  onPressed: () => _act(() => api.remove(id)),
-                  child: const Text('حذف')),
+                onPressed: () {
+                  setState(() => _jobs.removeWhere((x) => x['id'] == id));
+                  _saveJobs();
+                },
+                child: const Text('حذف من القائمة'),
+              ),
           ]),
         ]),
       ),
@@ -489,17 +557,6 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       body: ListView(padding: const EdgeInsets.all(12), children: [
-        if (_api == null)
-          const Card(
-              child: Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Text('اضغط على أيقونة الإعدادات وأدخل عنوان الخادم.'))),
-        if (_offline)
-          const Card(
-              child: Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Text('تعذّر الاتصال بالخادم، تحقق من العنوان والشبكة.',
-                      style: TextStyle(color: Colors.orangeAccent)))),
         Row(children: [
           Expanded(
             child: TextField(
@@ -520,6 +577,12 @@ class _HomePageState extends State<HomePage> {
                 : const Text('تحليل'),
           ),
         ]),
+        if (_busy)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('جاري التحليل... أول مرة قد يستغرق وقتاً أطول.',
+                style: TextStyle(color: Colors.grey)),
+          ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -529,7 +592,7 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 16),
         const Text('التحميلات', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        if (_jobs.isEmpty && _api != null)
+        if (_jobs.isEmpty)
           const Text('لا توجد تحميلات بعد.', style: TextStyle(color: Colors.grey)),
         for (final j in _jobs) _jobCard(j),
         const SizedBox(height: 24),

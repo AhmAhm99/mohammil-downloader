@@ -122,6 +122,14 @@ const statusLabels = {
   'expired': 'انتهت الصلاحية',
 };
 
+const autoChoices = {
+  'ask': 'اسألني كل مرة',
+  'v1080': 'فيديو 1080p',
+  'v720': 'فيديو 720p',
+  'v480': 'فيديو 480p',
+  'a_mp3_320': 'صوت MP3 320kbps',
+};
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -130,8 +138,11 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  static const _shareChannel = MethodChannel('mohammil/share');
+
   final _urlCtl = TextEditingController();
   Api? _api;
+  String _auto = 'v1080';
   List<Map<String, dynamic>> _jobs = [];
   Map<String, dynamic>? _info;
   String? _error;
@@ -156,16 +167,58 @@ class _HomePageState extends State<HomePage> {
     final p = await SharedPreferences.getInstance();
     final base = p.getString('base') ?? '';
     final key = p.getString('key') ?? '';
-    if (base.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _settings());
-    } else {
+    _auto = p.getString('auto') ?? 'v1080';
+    if (base.isNotEmpty) {
       _api = Api(base, key);
     }
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
     _refresh();
+
+    _shareChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onShare') {
+        _onShared(call.arguments as String?);
+      }
+    });
+    String? initial;
+    try {
+      initial = await _shareChannel.invokeMethod<String>('getInitial');
+    } catch (_) {}
+    if (_api == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _settings());
+    }
+    if (initial != null) _onShared(initial);
   }
 
   String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
+
+  /// يُستدعى عند مشاركة رابط من تطبيق آخر.
+  void _onShared(String? text) {
+    if (text == null) return;
+    final match = RegExp(r'https?://[^\s]+').firstMatch(text);
+    if (match == null) return;
+    if (!mounted) return;
+    _urlCtl.text = match.group(0)!;
+    if (_api == null) {
+      _settings();
+      return;
+    }
+    _analyze(auto: true);
+  }
+
+  String? _pick(List<Map<String, dynamic>> opts, String wanted) {
+    final ids = opts.map((o) => o['id'] as String).toList();
+    if (ids.contains(wanted)) return wanted;
+    if (wanted.startsWith('v')) {
+      final h = int.tryParse(wanted.substring(1)) ?? 720;
+      final videos = ids.where((i) => i.startsWith('v')).toList()
+        ..sort((a, b) => int.parse(b.substring(1)).compareTo(int.parse(a.substring(1))));
+      for (final v in videos) {
+        if (int.parse(v.substring(1)) <= h) return v;
+      }
+      if (videos.isNotEmpty) return videos.last;
+    }
+    return ids.isEmpty ? null : ids.first;
+  }
 
   Future<void> _refresh() async {
     final api = _api;
@@ -187,29 +240,45 @@ class _HomePageState extends State<HomePage> {
     final p = await SharedPreferences.getInstance();
     final baseCtl = TextEditingController(text: p.getString('base') ?? '');
     final keyCtl = TextEditingController(text: p.getString('key') ?? '');
+    var auto = _auto;
     if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('إعدادات الخادم'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-            controller: baseCtl,
-            keyboardType: TextInputType.url,
-            textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(
-              labelText: 'عنوان الخادم',
-              hintText: 'http://192.168.1.5:8000',
-            ),
+        title: const Text('الإعدادات'),
+        content: StatefulBuilder(
+          builder: (ctx, setLocal) => SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                controller: baseCtl,
+                keyboardType: TextInputType.url,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(
+                  labelText: 'عنوان الخادم',
+                  hintText: 'https://xxxx-8000.app.github.dev',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: keyCtl,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(labelText: 'مفتاح API (اختياري)'),
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                value: auto,
+                decoration:
+                    const InputDecoration(labelText: 'عند المشاركة من تطبيق آخر'),
+                items: [
+                  for (final e in autoChoices.entries)
+                    DropdownMenuItem(value: e.key, child: Text(e.value)),
+                ],
+                onChanged: (v) => setLocal(() => auto = v ?? 'ask'),
+              ),
+            ]),
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: keyCtl,
-            textDirection: TextDirection.ltr,
-            decoration: const InputDecoration(labelText: 'مفتاح API (اختياري)'),
-          ),
-        ]),
+        ),
         actions: [
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ')),
@@ -222,13 +291,17 @@ class _HomePageState extends State<HomePage> {
     final key = keyCtl.text.trim();
     await p.setString('base', base);
     await p.setString('key', key);
+    await p.setString('auto', auto);
     if (!mounted) return;
+    final hadUrl = _urlCtl.text.trim().isNotEmpty;
     setState(() {
+      _auto = auto;
       _api = base.isEmpty ? null : Api(base, key);
       _jobs = [];
       _offline = false;
     });
     _refresh();
+    if (hadUrl && _api != null) _analyze(auto: true);
   }
 
   Future<void> _paste() async {
@@ -240,7 +313,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _analyze() async {
+  Future<void> _analyze({bool auto = false}) async {
     final api = _api;
     final url = _urlCtl.text.trim();
     if (api == null || url.isEmpty) return;
@@ -253,6 +326,20 @@ class _HomePageState extends State<HomePage> {
       final info = await api.analyze(url);
       if (!mounted) return;
       setState(() => _info = info);
+      if (auto && _auto != 'ask') {
+        final opts = (info['options'] as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        final id = _pick(opts, _auto);
+        if (id != null) {
+          await _start(id);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('بدأ التحميل ✅')),
+            );
+          }
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = _msg(e));

@@ -61,7 +61,11 @@ class MainActivity : FlutterActivity() {
                     result.success(initialShare)
                     initialShare = null
                 }
-                "analyze" -> analyze(call.argument<String>("url") ?: "", result)
+                "analyze" -> analyze(
+                    call.argument<String>("url") ?: "",
+                    call.argument<Boolean>("playlist") ?: false,
+                    result
+                )
                 "download" -> download(call, result)
                 "cancel" -> {
                     val id = call.argument<String>("id") ?: ""
@@ -110,13 +114,18 @@ class MainActivity : FlutterActivity() {
         ui.post { channel?.invokeMethod(method, args) }
     }
 
-    private fun analyze(url: String, result: MethodChannel.Result) {
+    private fun analyze(url: String, playlist: Boolean, result: MethodChannel.Result) {
         pool.execute {
             try {
                 ensureReady()
                 val req = YoutubeDLRequest(url)
                 req.addOption("--dump-single-json")
-                req.addOption("--no-playlist")
+                if (playlist) {
+                    req.addOption("--flat-playlist")
+                    req.addOption("--playlist-end", "100")
+                } else {
+                    req.addOption("--no-playlist")
+                }
                 req.addOption("--no-warnings")
                 val out = YoutubeDL.getInstance().execute(req).out
                 ui.post { result.success(out) }
@@ -141,6 +150,7 @@ class MainActivity : FlutterActivity() {
         pool.execute {
             try {
                 ensureReady()
+                if (cancelled.contains(id)) throw IllegalStateException("cancelled")
                 val dir = File(filesDir, "dl/$id")
                 dir.mkdirs()
                 val req = YoutubeDLRequest(url)

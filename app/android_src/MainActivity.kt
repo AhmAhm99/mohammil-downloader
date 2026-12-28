@@ -1,14 +1,19 @@
 package com.mohammil.mohammil_app
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Debug
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -18,6 +23,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -31,6 +37,74 @@ class MainActivity : FlutterActivity() {
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val running = AtomicInteger(0)
     @Volatile private var ready = false
+
+    private val signatureOk: Boolean by lazy { verifySignature() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        super.onCreate(savedInstanceState)
+        checkDeviceSafety()
+    }
+
+    private fun checkDeviceSafety() {
+        val reasons = mutableListOf<String>()
+        if (isDeviceRooted()) reasons.add("الجهاز يبدو مفعّلاً عليه صلاحيات Root")
+        if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {
+            reasons.add("يوجد أداة تحليل/تصحيح متصلة بالتطبيق الآن")
+        }
+        if (reasons.isNotEmpty()) {
+            ui.post {
+                try {
+                    AlertDialog.Builder(this)
+                        .setTitle("تنبيه أمني")
+                        .setMessage("لاحظنا:\n• " + reasons.joinToString("\n• ") +
+                            "\n\nهذا لا يمنع استخدام التطبيق لكنه يضعف حمايته.")
+                        .setPositiveButton("فهمت", null)
+                        .show()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun isDeviceRooted(): Boolean {
+        val paths = arrayOf(
+            "/system/app/Superuser.apk", "/sbin/su", "/system/bin/su", "/system/xbin/su",
+            "/data/local/xbin/su", "/data/local/bin/su", "/system/sd/xbin/su",
+            "/system/bin/failsafe/su", "/data/local/su", "/su/bin/su",
+            "/data/adb/magisk", "/sbin/.magisk"
+        )
+        if (paths.any { File(it).exists() }) return true
+        val tags = Build.TAGS
+        if (tags != null && tags.contains("test-keys")) return true
+        return try {
+            Runtime.getRuntime().exec(arrayOf("which", "su")).inputStream.bufferedReader().readLine() != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun verifySignature(): Boolean {
+        val expected = "SIG_SHA256_PLACEHOLDER"
+        if (expected.isEmpty() || expected.contains("PLACEHOLDER")) return true
+        return try {
+            val pm = packageManager
+            val sigBytes: ByteArray = if (Build.VERSION.SDK_INT >= 28) {
+                val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return false
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray() ?: return false
+            }
+            val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+            val hex = digest.joinToString("") { "%02x".format(it) }
+            hex == expected
+        } catch (_: Throwable) {
+            true
+        }
+    }
 
     private fun describe(t: Throwable): String {
         val sb = StringBuilder()
@@ -56,6 +130,10 @@ class MainActivity : FlutterActivity() {
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mohammil/native")
         channel = ch
         ch.setMethodCallHandler { call, result ->
+            if (!signatureOk && (call.method == "analyze" || call.method == "download")) {
+                result.error("tamper", "هذه نسخة غير أصلية من التطبيق، حمّل النسخة الرسمية من المصدر", null)
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "getInitial" -> {
                     result.success(initialShare)

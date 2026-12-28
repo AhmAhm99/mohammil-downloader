@@ -1,4 +1,4 @@
--dontobfuscate
+-dontwarn **
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*,Exceptions,SourceFile,LineNumberTable
 
 -keep class com.yausername.** { *; }

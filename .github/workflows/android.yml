@@ -68,6 +68,7 @@ jobs:
             sed -i 's|    buildTypes {|    signingConfigs {\n        release {\n            storeFile file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
             sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"|' "$G"
           fi
+          printf '\ndependencies {\n    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")\n    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")\n}\n' >> "$G"
           cp app/android_src/proguard-rules.pro build_app/android/app/proguard-rules.pro
           find build_app/android/app/src -name 'MainActivity.*' -delete
           D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
@@ -75,8 +76,8 @@ jobs:
           cp app/android_src/MainActivity.kt "$D/MainActivity.kt"
           cp app/android_src/DownloadService.kt "$D/DownloadService.kt"
           sed -i "s/SIG_SHA256_PLACEHOLDER/$SIG_SHA256/" "$D/MainActivity.kt"
-          echo "---- build.gradle release section ----"
-          grep -n -A3 "buildTypes\|signingConfigs" "$G" || true
+          echo "---- build.gradle dependencies/release section ----"
+          grep -n -A3 "buildTypes\|signingConfigs\|dependencies" "$G" || true
       - name: Make app icon
         run: |
           python3 -c "import PIL" 2>/dev/null || pip install --break-system-packages pillow

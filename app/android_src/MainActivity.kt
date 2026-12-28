@@ -236,7 +236,7 @@ class MainActivity : FlutterActivity() {
                     if (a.size == 1) req.addOption(a[0]) else if (a.size >= 2) req.addOption(a[0], a[1])
                 }
                 req.addOption("-o", dir.absolutePath + "/%(title).80s [%(id)s].%(ext)s")
-                YoutubeDL.getInstance().execute(req, id) { progress, eta, _ ->
+                YoutubeDL.getInstance().execute(req, id) { progress: Float, eta: Long, _: String ->
                     emit("progress", mapOf("id" to id, "progress" to progress.toDouble(), "eta" to eta))
                 }
                 val file = dir.listFiles()

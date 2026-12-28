@@ -58,13 +58,16 @@ jobs:
           sed -i 's|</activity>|<intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>\n        </activity>|' "$M"
           sed -i 's|</application>|<service android:name=".DownloadService" android:foregroundServiceType="dataSync" android:exported="false"/>\n    </application>|' "$M"
           G=build_app/android/app/build.gradle.kts
-          [ -f "$G" ] || G=build_app/android/app/build.gradle
+          if [ -f "$G" ]; then IS_KTS=1; else G=build_app/android/app/build.gradle; IS_KTS=0; fi
           sed -i -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 24/' "$G"
           sed -i '0,/^android {/s//android {\n    packaging { jniLibs { useLegacyPackaging = true } }/' "$G"
-          sed -i 's|    buildTypes {|    signingConfigs {\n        create("release") {\n            storeFile = file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword = System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias = System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword = System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
-          sed -i 's|    buildTypes {|    signingConfigs {\n        release {\n            storeFile file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
-          sed -i 's|signingConfig = signingConfigs.getByName("debug")|signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")|' "$G"
-          sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"|' "$G"
+          if [ "$IS_KTS" = "1" ]; then
+            sed -i 's|    buildTypes {|    signingConfigs {\n        create("release") {\n            storeFile = file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword = System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias = System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword = System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
+            sed -i 's|signingConfig = signingConfigs.getByName("debug")|signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")|' "$G"
+          else
+            sed -i 's|    buildTypes {|    signingConfigs {\n        release {\n            storeFile file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
+            sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"|' "$G"
+          fi
           cp app/android_src/proguard-rules.pro build_app/android/app/proguard-rules.pro
           find build_app/android/app/src -name 'MainActivity.*' -delete
           D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
@@ -72,6 +75,8 @@ jobs:
           cp app/android_src/MainActivity.kt "$D/MainActivity.kt"
           cp app/android_src/DownloadService.kt "$D/DownloadService.kt"
           sed -i "s/SIG_SHA256_PLACEHOLDER/$SIG_SHA256/" "$D/MainActivity.kt"
+          echo "---- build.gradle release section ----"
+          grep -n -A3 "buildTypes\|signingConfigs" "$G" || true
       - name: Make app icon
         run: |
           python3 -c "import PIL" 2>/dev/null || pip install --break-system-packages pillow

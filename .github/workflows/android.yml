@@ -63,13 +63,12 @@ jobs:
           sed -i '0,/^android {/s//android {\n    packaging { jniLibs { useLegacyPackaging = true } }/' "$G"
           if [ "$IS_KTS" = "1" ]; then
             sed -i 's|    buildTypes {|    signingConfigs {\n        create("release") {\n            storeFile = file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword = System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias = System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword = System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
-            sed -i 's|signingConfig = signingConfigs.getByName("debug")|signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")|' "$G"
+            sed -i 's|signingConfig = signingConfigs.getByName("debug")|signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = false\n            isShrinkResources = false|' "$G"
           else
             sed -i 's|    buildTypes {|    signingConfigs {\n        release {\n            storeFile file(System.getenv("MOHAMMIL_KEYSTORE") ?: "")\n            storePassword System.getenv("MOHAMMIL_STORE_PASS") ?: ""\n            keyAlias System.getenv("MOHAMMIL_KEY_ALIAS") ?: ""\n            keyPassword System.getenv("MOHAMMIL_KEY_PASS") ?: ""\n        }\n    }\n    buildTypes {|' "$G"
-            sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"|' "$G"
+            sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release\n            minifyEnabled false\n            shrinkResources false|' "$G"
           fi
           printf '\ndependencies {\n    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")\n    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")\n}\n' >> "$G"
-          cp app/android_src/proguard-rules.pro build_app/android/app/proguard-rules.pro
           find build_app/android/app/src -name 'MainActivity.*' -delete
           D=build_app/android/app/src/main/kotlin/com/mohammil/mohammil_app
           mkdir -p "$D"
